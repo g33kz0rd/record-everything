@@ -1,7 +1,7 @@
 {
   "name": "record-everything",
   "productName": "Record Everything",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Record microphone and speaker audio on Windows, then transcribe or summarize a recording.",
   "author": "Marco Paolantonio Pavan <g33kz0rd@gmail.com>",
