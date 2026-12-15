@@ -69,6 +69,7 @@ let micGainNode = null;
 let speakerGainNode = null;
 const jobs = new Map();
 const rowErrors = new Map();
+const geminiPrompts = new Map();
 
 function setMeter(kind, level) {
   const el = kind === "mic" ? micFill : speakerFill;
@@ -153,9 +154,12 @@ function renderItem(item) {
   addButton(actions, "Play", "", () => play(item));
   const transcribe = addButton(actions, item.transcript ? "Transcribe again" : "Transcribe", "", () => send(item, "transcribe"));
   const summarize = addButton(actions, "Summarize", "", () => send(item, "summarize"));
-  summarize.title = "Transcribes first when this recording has no transcript yet.";
+  transcribe.title = "Makes an MP3, copies a transcription prompt, and opens Gemini.";
+  summarize.title = "Copies a summary prompt and opens Gemini. Uses the saved transcript when there is one.";
+  const prompt = geminiPrompts.get(item.id);
   addButton(actions, "Show file", "", () => window.recorder.showRecording(item.id).catch((error) => rowErrors.set(item.id, errorMessage(error))));
   addButton(actions, "Delete", "danger", () => remove(item));
+  if (prompt) addButton(actions, "Copy prompt", "", () => copyText(prompt));
   if (item.transcript) addButton(actions, "Copy transcript", "", () => copyText(item.transcript));
   if (item.summary) addButton(actions, "Copy summary", "", () => copyText(item.summary));
   for (const button of actions.querySelectorAll("button")) {
@@ -179,9 +183,10 @@ function renderItem(item) {
     error.textContent = rowErrors.get(item.id);
     card.append(error);
   }
-  if (item.transcript || item.summary) {
+  if (prompt || item.transcript || item.summary) {
     const detail = document.createElement("div");
     detail.className = "detail";
+    if (prompt) detail.append(block("Gemini prompt", prompt));
     if (item.transcript) detail.append(block("Transcript", item.transcript));
     if (item.summary) detail.append(block("Summary", item.summary));
     card.append(detail);
@@ -234,19 +239,77 @@ async function remove(item) {
   }
 }
 
+function pcmBytes(pcm) {
+  const bytes = new Uint8Array(pcm.byteLength);
+  bytes.set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+  return bytes;
+}
+
+async function decodeToPcm(blob, onPcm) {
+  if (typeof window.speechPcm?.createSpeechResampler !== "function") {
+    throw new Error("Could not prepare the MP3 converter.");
+  }
+  const resampler = window.speechPcm.createSpeechResampler();
+  const onBuffer = async (audioBuffer) => {
+    const pcm = resampler.push(audioBuffer);
+    if (pcm.length) await onPcm(pcm);
+  };
+  if (typeof window.forEachDecodedBuffer === "function") {
+    try {
+      await window.forEachDecodedBuffer(blob, onBuffer);
+    } catch (error) {
+      const detail = error?.message || "Could not read the audio.";
+      throw new Error(`Could not turn this recording into an MP3. ${detail}`);
+    }
+  } else if (blob.size > 80 * 1024 * 1024) {
+    throw new Error("This recording is too long to convert on this computer.");
+  } else {
+    const context = new AudioContext();
+    try {
+      const audio = await context.decodeAudioData(await blob.arrayBuffer());
+      await onBuffer(audio);
+    } finally {
+      await context.close();
+    }
+  }
+  const tail = resampler.flush();
+  if (tail.length) await onPcm(tail);
+}
+
+async function ensureMp3(item) {
+  const started = await window.recorder.mp3Begin(item.id);
+  if (started?.fresh) return started.filename;
+  try {
+    const response = await fetch(`recfile://track/?name=${encodeURIComponent(item.filename)}`);
+    if (!response.ok) throw new Error("Could not read that recording.");
+    const blob = await response.blob();
+    if (blob.size < 64) throw new Error("This recording file is empty.");
+    await decodeToPcm(blob, (pcm) => window.recorder.mp3Chunk(item.id, pcmBytes(pcm)));
+    const done = await window.recorder.mp3End(item.id);
+    return done.filename;
+  } catch (error) {
+    await window.recorder.mp3Abort(item.id).catch(() => {});
+    throw error;
+  }
+}
+
 async function send(item, kind) {
-  jobs.set(item.id, kind === "transcribe" ? "Uploading for transcription…" : "Sending for a summary…");
+  const needsFile = kind === "transcribe" || !String(item.transcript || "").trim();
+  jobs.set(item.id, needsFile ? "Preparing an MP3…" : "Opening Gemini…");
   rowErrors.delete(item.id);
   renderList();
+  await new Promise((resolve) => setTimeout(resolve, 30));
   try {
-    const updated = kind === "transcribe"
-      ? await window.recorder.transcribe(item.id)
-      : await window.recorder.summarize(item.id);
-    jobs.delete(item.id);
-    if (updated?.id) {
-      items = items.map((entry) => (entry.id === updated.id ? updated : entry));
+    if (needsFile) {
+      await ensureMp3(item);
+      jobs.set(item.id, "Opening Gemini…");
+      renderList();
     }
-    await reloadLibrary();
+    const result = await window.recorder.openGemini(item.id, kind);
+    if (result?.prompt) geminiPrompts.set(item.id, result.prompt);
+    jobs.delete(item.id);
+    setStatus(result?.message || "Gemini is open.");
+    renderList();
   } catch (error) {
     jobs.delete(item.id);
     rowErrors.set(item.id, errorMessage(error));

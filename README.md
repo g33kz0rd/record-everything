@@ -21,14 +21,11 @@ Windows SmartScreen may say the publisher is unknown, because the executable is 
 
 ## Transcripts and summaries
 
-Transcription and summary run only when you press the buttons on a recording. Audio is not uploaded in the background.
+Transcribe and Summarize prepare an MP3 next to the WebM recording, copy a prompt, and open [Gemini](https://gemini.google.com/app). Gemini does not take a prompt or a local file in the link, so the prompt is placed on the clipboard and the MP3 is selected in the folder. Paste the prompt, and attach that MP3 when the prompt asks for the recording.
 
-The default service is [SpaceXSI](https://console.x.ai), through `https://api.x.ai/v1`:
+Summarize uses a saved transcript when the recording already has one. That prompt can be pasted on its own.
 
-- Transcription model: `grok-voice-transcribe-2.0` (`POST /v1/stt`)
-- Summary model: `grok-4.7` (`POST /v1/responses`)
-
-Create an API key at [console.x.ai](https://console.x.ai), paste it into Settings, and save. The key stays in this Windows user profile. Summarize transcribes first when a recording does not have a transcript yet. An optional language code such as `en` turns on written numbers and punctuation for that language.
+An optional language code in Settings, such as `en`, is written into the prompt.
 
 ## Build
 

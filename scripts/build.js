@@ -20,8 +20,9 @@ function run(command, args, extraEnv = {}) {
 }
 
 run(process.execPath, [path.join("scripts", "make-icons.js")]);
-run(process.execPath, [path.join("scripts", "test-logic.js")]);
 run(process.platform === "win32" ? "npm.cmd" : "npm", ["install"]);
+run(process.execPath, [path.join("scripts", "bundle-decoder.js")]);
+run(process.execPath, [path.join("scripts", "test-logic.js")]);
 
 const electronName = process.platform === "win32" ? "electron.cmd" : "electron";
 const electron = path.join(root, "node_modules", ".bin", electronName);

@@ -66,10 +66,11 @@ function updateRecording(dir, id, patch) {
 
 function deleteRecording(dir, id) {
   const current = requireRecording(dir, id);
-  const audioPath = resolveInside(dir, current.filename);
-  const metaPath = resolveInside(dir, `${current.id}.json`);
-  if (audioPath && fs.existsSync(audioPath)) fs.unlinkSync(audioPath);
-  if (metaPath && fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+  const names = [current.filename, `${current.id}.json`, `${current.id}.mp3`, `${current.id}.mp3.part`];
+  for (const name of names) {
+    const full = resolveInside(dir, name);
+    if (full && fs.existsSync(full)) fs.unlinkSync(full);
+  }
   return current;
 }
 

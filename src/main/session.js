@@ -12,7 +12,9 @@ function uniqueRecordingBase(dir, base) {
   let number = 2;
   while (
     fs.existsSync(path.join(dir, `${name}.webm`)) ||
-    fs.existsSync(path.join(dir, `${name}.json`))
+    fs.existsSync(path.join(dir, `${name}.json`)) ||
+    fs.existsSync(path.join(dir, `${name}.mp3`)) ||
+    fs.existsSync(path.join(dir, `${name}.mp3.part`))
   ) {
     name = `${base}-${number}`;
     number += 1;

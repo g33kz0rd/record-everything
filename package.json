@@ -8,14 +8,19 @@
   "license": "MIT",
   "main": "src/main/main.js",
   "scripts": {
-    "start": "electron .",
+    "start": "node scripts/bundle-decoder.js && electron .",
     "icons": "node scripts/make-icons.js",
     "test": "node scripts/test-logic.js",
-    "smoke": "electron . --record-everything-smoke",
+    "smoke": "node scripts/bundle-decoder.js && electron . --record-everything-smoke",
     "build": "node scripts/build.js"
   },
   "devDependencies": {
     "electron": "45.7.0",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "esbuild": "0.25.12",
+    "mediabunny": "^1.66.7"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7"
   }
 }

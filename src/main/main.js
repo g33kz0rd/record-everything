@@ -12,6 +12,7 @@ const {
   protocol,
   Notification,
   nativeImage,
+  clipboard,
   ipcMain,
 } = require("electron");
 const fs = require("fs");
@@ -23,9 +24,17 @@ const { fileNameFromRecordingUrl, resolveInside } = require("./safe-path");
 const { buildFileResponse } = require("./media-response");
 const { normalizeSettings } = require("./settings-model");
 const { loadSettings, saveSettings } = require("./settings-store");
-const { listRecordings, requireRecording, updateRecording, deleteRecording } = require("./library");
+const { listRecordings, requireRecording, deleteRecording } = require("./library");
 const { createSession, writeChunk, finishSession, abortSession } = require("./session");
-const { transcribeFile, summarizeText, checkKey } = require("./ai");
+const { checkKey } = require("./ai");
+const { GEMINI_URL, promptNeedsAudio, buildGeminiPrompt, geminiResultMessage } = require("./gemini");
+const {
+  int16FromIpc,
+  openMp3Session,
+  writeMp3Samples,
+  finishMp3Session,
+  abortMp3Session,
+} = require("./mp3-session");
 
 const smoke = process.argv.includes("--record-everything-smoke");
 
@@ -77,7 +86,14 @@ let allowQuit = false;
 let quitAfterStop = false;
 let shortcutWarning = "";
 const jobs = new Set();
+const mp3Sessions = new Map();
 let op = Promise.resolve();
+
+function abortPreparedMp3() {
+  for (const session of mp3Sessions.values()) abortMp3Session(session);
+  for (const id of mp3Sessions.keys()) jobs.delete(id);
+  mp3Sessions.clear();
+}
 
 function enqueue(task) {
   const run = op.then(task, task);
@@ -357,6 +373,7 @@ function createWindow() {
     }
   });
   win.webContents.on("render-process-gone", () => {
+    abortPreparedMp3();
     resetIdle("The recording window stopped.");
   });
   win.on("minimize", (event) => {
@@ -389,29 +406,93 @@ async function runSmoke() {
       const good = await fetch(${JSON.stringify(`recfile://track/?name=${encodeURIComponent(name)}`)});
       const goodBytes = good.ok ? (await good.arrayBuffer()).byteLength : 0;
       const bad = await fetch("recfile://track/?name=" + encodeURIComponent("../secret.txt"));
+      let decoded = 0;
+      let mp3Name = "";
+      let mp3Error = "";
+      try {
+        const rate = 16000;
+        const count = 3200;
+        const dataBytes = count * 2;
+        const wav = new ArrayBuffer(44 + dataBytes);
+        const view = new DataView(wav);
+        const writeStr = (offset, text) => {
+          for (let index = 0; index < text.length; index += 1) view.setUint8(offset + index, text.charCodeAt(index));
+        };
+        writeStr(0, "RIFF");
+        view.setUint32(4, 36 + dataBytes, true);
+        writeStr(8, "WAVE");
+        writeStr(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, rate, true);
+        view.setUint32(28, rate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, "data");
+        view.setUint32(40, dataBytes, true);
+        for (let index = 0; index < count; index += 1) {
+          const sample = Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 12000);
+          view.setInt16(44 + index * 2, sample, true);
+        }
+        const resampler = window.speechPcm.createSpeechResampler();
+        const parts = [];
+        await window.forEachDecodedBuffer(new Blob([wav], { type: "audio/wav" }), async (buffer) => {
+          decoded += buffer.length;
+          const pcm = resampler.push(buffer);
+          if (pcm.length) parts.push(pcm);
+        });
+        const tail = resampler.flush();
+        if (tail.length) parts.push(tail);
+        await window.recorder.mp3Begin("smoke-tone");
+        for (const part of parts) {
+          const bytes = new Uint8Array(part.byteLength);
+          bytes.set(new Uint8Array(part.buffer, part.byteOffset, part.byteLength));
+          await window.recorder.mp3Chunk("smoke-tone", bytes);
+        }
+        const done = await window.recorder.mp3End("smoke-tone");
+        mp3Name = done.filename || "";
+      } catch (error) {
+        mp3Error = error && error.message ? error.message : String(error);
+        try { await window.recorder.mp3Abort("smoke-tone"); } catch (abortError) {}
+      }
       return {
         title: document.querySelector("h1")?.textContent || "",
         hasToggle: Boolean(document.querySelector("#record-toggle")),
         hasList: Boolean(document.querySelector("#recordings")),
         hasSettings: Boolean(document.querySelector("#settings-form")),
+        hasDecoder: typeof window.forEachDecodedBuffer === "function",
+        hasSpeech: typeof window.speechPcm?.createSpeechResampler === "function",
+        hasGemini: typeof window.recorder.openGemini === "function",
         saveDir: settings.saveDir,
         listed: list.some((item) => item.filename === ${JSON.stringify(name)}),
         goodStatus: good.status,
         goodBytes,
         badStatus: bad.status,
         phase: document.querySelector("#phase-label")?.textContent || "",
+        decoded,
+        mp3Name,
+        mp3Error,
       };
     })()
   `);
   const problems = [];
   if (payload.title !== "Record Everything") problems.push(`title:${payload.title}`);
   if (!payload.hasToggle || !payload.hasList || !payload.hasSettings) problems.push("dom");
+  if (!payload.hasDecoder || !payload.hasSpeech || !payload.hasGemini) problems.push("gemini");
   if (!payload.listed) problems.push("list");
   if (payload.goodStatus !== 200 || payload.goodBytes < 10) {
     problems.push(`protocol:${payload.goodStatus}:${payload.goodBytes}`);
   }
   if (payload.badStatus !== 400 && payload.badStatus !== 403) problems.push(`traversal:${payload.badStatus}`);
   if (!payload.saveDir) problems.push("saveDir");
+  if (payload.mp3Error || payload.decoded < 1000 || payload.mp3Name !== "smoke-tone.mp3") {
+    problems.push(`mp3:${payload.mp3Error || payload.decoded}:${payload.mp3Name}`);
+  } else {
+    const mp3Path = path.join(settings.saveDir, payload.mp3Name);
+    const head = fs.existsSync(mp3Path) ? fs.readFileSync(mp3Path) : Buffer.alloc(0);
+    if (head.length < 200 || head[0] !== 0xff) problems.push(`mp3file:${head.length}`);
+  }
   if (problems.length) {
     console.error("SMOKE_FAIL", problems.join(", "), JSON.stringify(payload));
     app.exit(1);
@@ -428,9 +509,26 @@ function assertNotCurrentRecording(id) {
   }
 }
 
+function recordingPaths(item) {
+  const audioPath = resolveInside(settings.saveDir, item.filename);
+  const mp3Path = resolveInside(settings.saveDir, `${item.id}.mp3`);
+  const partPath = resolveInside(settings.saveDir, `${item.id}.mp3.part`);
+  if (!audioPath || !mp3Path || !partPath) throw new Error("Could not store an MP3 for that recording.");
+  return { audioPath, mp3Path, partPath, mp3Name: `${item.id}.mp3` };
+}
+
+function mp3Fresh(item) {
+  const { audioPath, mp3Path, mp3Name } = recordingPaths(item);
+  if (!fs.existsSync(audioPath) || !fs.existsSync(mp3Path)) return "";
+  const audioStat = fs.statSync(audioPath);
+  const mp3Stat = fs.statSync(mp3Path);
+  if (mp3Stat.size < 256 || mp3Stat.mtimeMs + 500 < audioStat.mtimeMs) return "";
+  return mp3Name;
+}
+
 async function withJob(id, task) {
   const item = requireRecording(settings.saveDir, id);
-  if (jobs.has(item.id)) throw new Error("This recording is already being sent.");
+  if (jobs.has(item.id)) throw new Error("This recording is already being prepared.");
   jobs.add(item.id);
   try {
     return await task(item);
@@ -533,10 +631,10 @@ function registerIpc() {
       cancelId: 1,
       title: "Delete recording",
       message: `Delete ${item.filename}?`,
-      detail: "This removes the audio and any saved transcript or summary.",
+      detail: "This removes the audio, the MP3, and any saved transcript or summary.",
     });
     if (result.response !== 0) return { deleted: false };
-    if (jobs.has(item.id)) throw new Error("Wait until the transcript or summary finishes before deleting this recording.");
+    if (jobs.has(item.id)) throw new Error("Wait until this recording is ready for Gemini before deleting it.");
     deleteRecording(settings.saveDir, item.id);
     notifyLibrary();
     return { deleted: true, id: item.id };
@@ -546,39 +644,93 @@ function registerIpc() {
     shell.showItemInFolder(resolveInside(settings.saveDir, item.filename));
     return true;
   });
-  ipcMain.handle("recordings:transcribe", (_event, id) =>
+  ipcMain.handle("recordings:mp3-begin", async (_event, id) => {
+    const item = requireRecording(settings.saveDir, id);
+    assertNotCurrentRecording(item.id);
+    const existing = mp3Fresh(item);
+    if (existing) return { fresh: true, filename: existing };
+    if (jobs.has(item.id) || mp3Sessions.has(item.id)) {
+      throw new Error("This recording is already being prepared.");
+    }
+    const { partPath, mp3Name } = recordingPaths(item);
+    jobs.add(item.id);
+    try {
+      mp3Sessions.set(item.id, openMp3Session(partPath));
+      return { fresh: false, filename: mp3Name };
+    } catch (error) {
+      jobs.delete(item.id);
+      mp3Sessions.delete(item.id);
+      throw error;
+    }
+  });
+  ipcMain.handle("recordings:mp3-chunk", async (_event, id, bytes) => {
+    const session = mp3Sessions.get(id);
+    if (!session) throw new Error("The MP3 conversion is not running.");
+    await writeMp3Samples(session, int16FromIpc(bytes));
+    return true;
+  });
+  ipcMain.handle("recordings:mp3-end", async (_event, id) => {
+    const item = requireRecording(settings.saveDir, id);
+    const session = mp3Sessions.get(item.id);
+    if (!session) throw new Error("The MP3 conversion is not running.");
+    mp3Sessions.delete(item.id);
+    try {
+      const { mp3Path, mp3Name } = recordingPaths(item);
+      await finishMp3Session(session, mp3Path);
+      return { filename: mp3Name };
+    } catch (error) {
+      abortMp3Session(session);
+      throw error;
+    } finally {
+      jobs.delete(item.id);
+    }
+  });
+  ipcMain.handle("recordings:mp3-abort", async (_event, id) => {
+    const session = mp3Sessions.get(id);
+    if (session) {
+      mp3Sessions.delete(id);
+      abortMp3Session(session);
+    }
+    jobs.delete(id);
+    return true;
+  });
+  ipcMain.handle("recordings:gemini", (_event, id, kind) =>
     withJob(id, async (item) => {
       assertNotCurrentRecording(item.id);
-      const transcript = await transcribeFile(resolveInside(settings.saveDir, item.filename), settings);
-      const updated = updateRecording(settings.saveDir, item.id, {
-        transcript,
-        transcriptModel: settings.sttModel,
-        transcribedAt: new Date().toISOString(),
+      const mode = kind === "summarize" ? "summarize" : kind === "transcribe" ? "transcribe" : "";
+      if (!mode) throw new Error("Unknown Gemini request.");
+      const needsAudio = promptNeedsAudio(mode, item.transcript);
+      if (needsAudio && !mp3Fresh(item)) throw new Error("Could not prepare an MP3 for Gemini.");
+      const prompt = buildGeminiPrompt({
+        kind: mode,
+        attachName: `${item.id}.mp3`,
+        transcript: needsAudio ? "" : item.transcript,
+        language: settings.language,
       });
-      notifyLibrary();
-      return updated;
-    })
-  );
-  ipcMain.handle("recordings:summarize", (_event, id) =>
-    withJob(id, async (item) => {
-      assertNotCurrentRecording(item.id);
-      let current = item;
-      if (!current.transcript) {
-        const transcript = await transcribeFile(resolveInside(settings.saveDir, current.filename), settings);
-        current = updateRecording(settings.saveDir, current.id, {
-          transcript,
-          transcriptModel: settings.sttModel,
-          transcribedAt: new Date().toISOString(),
-        });
+      clipboard.writeText(prompt);
+      if (needsAudio) {
+        try {
+          shell.showItemInFolder(recordingPaths(item).mp3Path);
+        } catch {
+          // The prompt still names the MP3 if the folder cannot be shown.
+        }
       }
-      const summary = await summarizeText(current.transcript, settings);
-      const updated = updateRecording(settings.saveDir, current.id, {
-        summary,
-        summaryModel: settings.summaryModel,
-        summarizedAt: new Date().toISOString(),
-      });
-      notifyLibrary();
-      return updated;
+      const target = new URL(GEMINI_URL);
+      if (target.protocol !== "https:" || target.hostname !== "gemini.google.com") {
+        throw new Error("Gemini link is not valid.");
+      }
+      try {
+        await shell.openExternal(target.href);
+      } catch {
+        return {
+          prompt,
+          attached: needsAudio,
+          message: needsAudio
+            ? "Prompt copied. Gemini could not be opened. Attach the selected MP3, then paste the prompt."
+            : "Prompt copied. Gemini could not be opened. Paste the prompt.",
+        };
+      }
+      return { prompt, attached: needsAudio, message: geminiResultMessage(needsAudio) };
     })
   );
   ipcMain.handle("settings:get", () => ({ ...settings }));
