@@ -1,0 +1,21 @@
+{
+  "name": "record-everything",
+  "productName": "Record Everything",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Record microphone and speaker audio on Windows, then transcribe or summarize a recording.",
+  "author": "Marco Paolantonio Pavan <g33kz0rd@gmail.com>",
+  "license": "MIT",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/make-icons.js",
+    "test": "node scripts/test-logic.js",
+    "smoke": "electron . --record-everything-smoke",
+    "build": "node scripts/build.js"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  }
+}

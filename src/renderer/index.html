@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' recfile:; connect-src 'self' recfile:; img-src 'self'"
+    />
+    <meta name="color-scheme" content="dark" />
+    <title>Record Everything</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <p class="eyebrow">Windows recorder</p>
+        <h1>Record Everything</h1>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="open-folder" class="ghost">Open folder</button>
+        <button type="button" id="open-settings" class="ghost">Settings</button>
+      </div>
+    </header>
+
+    <section class="deck" aria-label="Recording">
+      <button type="button" id="record-toggle" class="record" aria-pressed="false">
+        <span class="record-mark" aria-hidden="true"></span>
+        <span id="record-label">Record</span>
+      </button>
+      <div class="deck-copy">
+        <p id="phase-label" class="phase">Ready</p>
+        <p id="timer" class="timer">00:00:00</p>
+        <p id="status" class="status" role="status"></p>
+        <p id="shortcut-hint" class="hint"></p>
+        <div class="meters" aria-hidden="true">
+          <div class="meter-row">
+            <span>Microphone</span>
+            <span class="meter"><span id="mic-fill"></span></span>
+          </div>
+          <div class="meter-row">
+            <span>Speakers</span>
+            <span class="meter"><span id="speaker-fill"></span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="library" aria-label="Recordings">
+      <div class="library-head">
+        <div>
+          <h2>Recordings</h2>
+          <p id="folder-label" class="hint"></p>
+        </div>
+        <p id="library-count" class="hint"></p>
+      </div>
+      <div id="recordings" class="recordings"></div>
+    </section>
+
+    <div id="player-bar" class="player-bar" hidden>
+      <p id="player-title"></p>
+      <audio id="player" controls></audio>
+    </div>
+
+    <div id="settings-panel" class="settings" hidden>
+      <form id="settings-form">
+        <div class="settings-head">
+          <h2>Settings</h2>
+          <button type="button" id="close-settings" class="ghost">Close</button>
+        </div>
+        <label>
+          Save recordings to
+          <input id="save-dir" type="text" spellcheck="false" required />
+        </label>
+        <div class="row">
+          <button type="button" id="browse-dir" class="ghost">Browse</button>
+        </div>
+        <label class="check">
+          <input id="start-minimized" type="checkbox" />
+          Start hidden in the tray
+        </label>
+        <label>
+          Toggle shortcut
+          <input id="shortcut" type="text" spellcheck="false" />
+        </label>
+        <p class="hint">Electron accelerator, for example CommandOrControl+Alt+R.</p>
+        <label>
+          Microphone level <span id="mic-gain-label"></span>
+          <input id="mic-gain" type="range" min="0" max="2" step="0.05" />
+        </label>
+        <label>
+          Speaker level <span id="speaker-gain-label"></span>
+          <input id="speaker-gain" type="range" min="0" max="2" step="0.05" />
+        </label>
+
+        <h3>Transcription and summary</h3>
+        <p class="hint">
+          Audio stays on this PC until you press Transcribe. Summarize sends the transcript.
+          The default service is SpaceXSI.
+          <button type="button" id="open-console" class="link">Create an API key</button>
+        </p>
+        <label>
+          API base URL
+          <input id="api-base" type="url" spellcheck="false" />
+        </label>
+        <label>
+          API key
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>
+          Transcription model
+          <input id="stt-model" type="text" spellcheck="false" />
+        </label>
+        <label>
+          Summary model
+          <input id="summary-model" type="text" spellcheck="false" />
+        </label>
+        <label>
+          Language code
+          <input id="language" type="text" spellcheck="false" placeholder="optional, for example en" />
+        </label>
+        <div class="row">
+          <button type="submit">Save settings</button>
+          <button type="button" id="check-key" class="ghost">Check API key</button>
+        </div>
+        <p id="settings-status" class="status" role="status"></p>
+        <p id="app-version" class="hint"></p>
+      </form>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

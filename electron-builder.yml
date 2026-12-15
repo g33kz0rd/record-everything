@@ -1,0 +1,30 @@
+appId: com.g33kz0rd.recordeverything
+productName: Record Everything
+copyright: Copyright © 2026 Marco Paolantonio Pavan
+electronVersion: 45.7.0
+directories:
+  output: dist
+  buildResources: assets
+files:
+  - src/**/*
+  - package.json
+extraResources:
+  - from: assets
+    to: assets
+    filter:
+      - "*.png"
+asar: true
+npmRebuild: false
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: assets/icon.ico
+  executableName: RecordEverything
+  requestedExecutionLevel: asInvoker
+  artifactName: Record-Everything-${version}-win-x64.${ext}
+  # Edit the icon and version info, but do not sign. Signing needs a certificate.
+  signExecutable: false
+portable:
+  artifactName: Record-Everything-${version}-win-x64.exe
