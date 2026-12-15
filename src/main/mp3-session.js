@@ -76,7 +76,7 @@ function abortMp3Session(session) {
 async function finishMp3Session(session, finalPath) {
   if (!session || session.samples < MIN_SPEECH_SAMPLES) {
     abortMp3Session(session);
-    throw new Error("This recording is too short to transcribe.");
+    throw new Error("This recording is too short to save as an MP3.");
   }
   try {
     await writeStream(session.stream, bytesOf(session.encoder.flush()));

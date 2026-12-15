@@ -50,7 +50,7 @@
         <div>
           <h2>Recordings</h2>
           <p id="folder-label" class="hint"></p>
-          <p class="hint">Transcribe and Summarize open Gemini with a prompt already copied. When the prompt asks for the recording, attach the MP3 they select, then paste.</p>
+          <p class="hint">Each recording is saved as WebM. When it finishes, an MP3 is written beside it.</p>
         </div>
         <p id="library-count" class="hint"></p>
       </div>
@@ -93,35 +93,8 @@
           <input id="speaker-gain" type="range" min="0" max="2" step="0.05" />
         </label>
 
-        <h3>Transcription and summary</h3>
-        <p class="hint">
-          Transcribe and Summarize copy a prompt and open Gemini in your browser.
-          They make an MP3 and select it in the folder so you can attach it, then paste the prompt.
-          <button type="button" id="open-console" class="link">Create an API key</button>
-        </p>
-        <label>
-          API base URL
-          <input id="api-base" type="url" spellcheck="false" />
-        </label>
-        <label>
-          API key
-          <input id="api-key" type="password" autocomplete="off" spellcheck="false" />
-        </label>
-        <label>
-          Transcription model
-          <input id="stt-model" type="text" spellcheck="false" />
-        </label>
-        <label>
-          Summary model
-          <input id="summary-model" type="text" spellcheck="false" />
-        </label>
-        <label>
-          Language code
-          <input id="language" type="text" spellcheck="false" placeholder="optional, for example en" />
-        </label>
         <div class="row">
           <button type="submit">Save settings</button>
-          <button type="button" id="check-key" class="ghost">Check API key</button>
         </div>
         <p id="settings-status" class="status" role="status"></p>
         <p id="app-version" class="hint"></p>

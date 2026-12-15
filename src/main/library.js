@@ -30,7 +30,18 @@ function publicItem(dir, filename) {
     summaryModel: typeof meta.summaryModel === "string" ? meta.summaryModel : "",
     transcribedAt: typeof meta.transcribedAt === "string" ? meta.transcribedAt : "",
     summarizedAt: typeof meta.summarizedAt === "string" ? meta.summarizedAt : "",
+    mp3Ready: mp3Ready(dir, id),
   };
+}
+
+function mp3Ready(dir, id) {
+  const mp3Path = resolveInside(dir, `${id}.mp3`);
+  if (!mp3Path || !fs.existsSync(mp3Path)) return false;
+  try {
+    return fs.statSync(mp3Path).size > 256;
+  } catch {
+    return false;
+  }
 }
 
 function listRecordings(dir) {

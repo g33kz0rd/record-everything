@@ -1,6 +1,6 @@
 # Record Everything
 
-Windows desktop app that records the microphone and whatever is playing through the speakers, then lets you send a recording out for a transcript or a summary.
+Windows desktop app that records the microphone and whatever is playing through the speakers, then writes an MP3 beside the WebM when the recording finishes.
 
 The window can sit in the system tray. Closing it does not quit. Recording continues until you stop it or choose Quit from the tray icon.
 
@@ -16,16 +16,9 @@ Windows SmartScreen may say the publisher is unknown, because the executable is 
 - The app mixes the default microphone with Windows speaker loopback (what you hear) into one WebM/Opus file.
 - Meters show whether each source is actually receiving sound. If speakers stay silent, set a default playback device and turn off audio enhancements for that device.
 - If one source cannot be opened, the recording continues with the other and the window says which one failed.
-- Files are written to the folder shown under Recordings. The default is `Documents\Record Everything`. Change it in Settings. Each recording is a `.webm` file plus a `.json` file with duration, transcript, and summary.
+- Files are written to the folder shown under Recordings. The default is `Documents\Record Everything`. Change it in Settings. Each recording is a `.webm` file plus a `.json` file. When the recording stops, the app writes a matching `.mp3` beside it.
 - Stop the current recording before changing the folder. Older files stay where they were.
-
-## Transcripts and summaries
-
-Transcribe and Summarize prepare an MP3 next to the WebM recording, copy a prompt, and open [Gemini](https://gemini.google.com/app). Gemini does not take a prompt or a local file in the link, so the prompt is placed on the clipboard and the MP3 is selected in the folder. Paste the prompt, and attach that MP3 when the prompt asks for the recording.
-
-Summarize uses a saved transcript when the recording already has one. That prompt can be pasted on its own.
-
-An optional language code in Settings, such as `en`, is written into the prompt.
+- The recordings list scrolls on its own. The play bar sits under that list.
 
 ## Build
 

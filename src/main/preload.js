@@ -23,7 +23,6 @@ contextBridge.exposeInMainWorld("recorder", {
   mp3Chunk: (id, bytes) => ipcRenderer.invoke("recordings:mp3-chunk", id, bytes),
   mp3End: (id) => ipcRenderer.invoke("recordings:mp3-end", id),
   mp3Abort: (id) => ipcRenderer.invoke("recordings:mp3-abort", id),
-  openGemini: (id, kind) => ipcRenderer.invoke("recordings:gemini", id, kind),
   getSettings: () => ipcRenderer.invoke("settings:get"),
   setSettings: (settings) => ipcRenderer.invoke("settings:set", settings),
   chooseSaveDir: () => ipcRenderer.invoke("settings:choose-dir"),

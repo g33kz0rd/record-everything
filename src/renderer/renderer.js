@@ -69,7 +69,9 @@ let micGainNode = null;
 let speakerGainNode = null;
 const jobs = new Map();
 const rowErrors = new Map();
-const geminiPrompts = new Map();
+const mp3Queue = [];
+const mp3Attempted = new Set();
+let mp3Pump = null;
 
 function setMeter(kind, level) {
   const el = kind === "mic" ? micFill : speakerFill;
@@ -145,6 +147,7 @@ function renderItem(item) {
   const bits = [formatWhen(item.createdAt), formatDuration(item.durationMs), formatBytes(item.bytes)];
   const sources = sourceLabel(item.sources);
   if (sources) bits.push(sources);
+  if (item.mp3Ready) bits.push("MP3 saved");
   meta.textContent = bits.filter(Boolean).join(" · ");
   top.append(title, meta);
 
@@ -152,23 +155,18 @@ function renderItem(item) {
   actions.className = "card-actions";
   const busy = jobs.has(item.id);
   addButton(actions, "Play", "", () => play(item));
-  const transcribe = addButton(actions, item.transcript ? "Transcribe again" : "Transcribe", "", () => send(item, "transcribe"));
-  const summarize = addButton(actions, "Summarize", "", () => send(item, "summarize"));
-  transcribe.title = "Makes an MP3, copies a transcription prompt, and opens Gemini.";
-  summarize.title = "Copies a summary prompt and opens Gemini. Uses the saved transcript when there is one.";
-  const prompt = geminiPrompts.get(item.id);
-  addButton(actions, "Show file", "", () => window.recorder.showRecording(item.id).catch((error) => rowErrors.set(item.id, errorMessage(error))));
+  addButton(actions, "Show file", "", () => {
+    window.recorder.showRecording(item.id).catch((error) => {
+      rowErrors.set(item.id, errorMessage(error));
+      renderList();
+    });
+  });
   addButton(actions, "Delete", "danger", () => remove(item));
-  if (prompt) addButton(actions, "Copy prompt", "", () => copyText(prompt));
   if (item.transcript) addButton(actions, "Copy transcript", "", () => copyText(item.transcript));
   if (item.summary) addButton(actions, "Copy summary", "", () => copyText(item.summary));
   for (const button of actions.querySelectorAll("button")) {
-    if (busy && button.textContent.startsWith("Transcribe") || busy && button.textContent === "Summarize") {
-      button.disabled = true;
-    }
+    if (busy && (button.textContent === "Delete" || button.textContent === "Show file")) button.disabled = true;
   }
-  transcribe.disabled = busy;
-  summarize.disabled = busy;
 
   card.append(top, actions);
   if (jobs.has(item.id)) {
@@ -183,10 +181,9 @@ function renderItem(item) {
     error.textContent = rowErrors.get(item.id);
     card.append(error);
   }
-  if (prompt || item.transcript || item.summary) {
+  if (item.transcript || item.summary) {
     const detail = document.createElement("div");
     detail.className = "detail";
-    if (prompt) detail.append(block("Gemini prompt", prompt));
     if (item.transcript) detail.append(block("Transcript", item.transcript));
     if (item.summary) detail.append(block("Summary", item.summary));
     card.append(detail);
@@ -276,6 +273,40 @@ async function decodeToPcm(blob, onPcm) {
   if (tail.length) await onPcm(tail);
 }
 
+function queueMp3(item) {
+  if (!item?.id || !item.filename || item.mp3Ready) return;
+  if (Number(item.bytes) < 64) return;
+  if (mp3Attempted.has(item.id) || jobs.has(item.id) || mp3Queue.some((entry) => entry.id === item.id)) return;
+  mp3Attempted.add(item.id);
+  mp3Queue.push(item);
+  pumpMp3();
+}
+
+function pumpMp3() {
+  if (mp3Pump) return;
+  mp3Pump = (async () => {
+    while (mp3Queue.length) {
+      const item = mp3Queue.shift();
+      jobs.set(item.id, "Making an MP3…");
+      rowErrors.delete(item.id);
+      renderList();
+      try {
+        await ensureMp3(item);
+        jobs.delete(item.id);
+        setStatus("MP3 saved next to the recording.");
+        await reloadLibrary();
+      } catch (error) {
+        jobs.delete(item.id);
+        rowErrors.set(item.id, errorMessage(error));
+        renderList();
+      }
+    }
+  })().finally(() => {
+    mp3Pump = null;
+    if (mp3Queue.length) pumpMp3();
+  });
+}
+
 async function ensureMp3(item) {
   const started = await window.recorder.mp3Begin(item.id);
   if (started?.fresh) return started.filename;
@@ -293,36 +324,13 @@ async function ensureMp3(item) {
   }
 }
 
-async function send(item, kind) {
-  const needsFile = kind === "transcribe" || !String(item.transcript || "").trim();
-  jobs.set(item.id, needsFile ? "Preparing an MP3…" : "Opening Gemini…");
-  rowErrors.delete(item.id);
-  renderList();
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  try {
-    if (needsFile) {
-      await ensureMp3(item);
-      jobs.set(item.id, "Opening Gemini…");
-      renderList();
-    }
-    const result = await window.recorder.openGemini(item.id, kind);
-    if (result?.prompt) geminiPrompts.set(item.id, result.prompt);
-    jobs.delete(item.id);
-    setStatus(result?.message || "Gemini is open.");
-    renderList();
-  } catch (error) {
-    jobs.delete(item.id);
-    rowErrors.set(item.id, errorMessage(error));
-    renderList();
-  }
-}
-
 async function reloadLibrary() {
   settings = await window.recorder.getSettings();
   items = await window.recorder.listRecordings();
   folderLabel.textContent = settings.saveDir;
   shortcutHint.textContent = `Toggle with ${shortcutLabel(settings.shortcut)}, from the tray, or with this button. Closing the window leaves the app running.`;
   renderList();
+  for (const item of items) queueMp3(item);
 }
 
 function fillSettings(current) {
@@ -331,11 +339,6 @@ function fillSettings(current) {
   document.querySelector("#shortcut").value = current.shortcut || "";
   document.querySelector("#mic-gain").value = String(current.micGain ?? 1);
   document.querySelector("#speaker-gain").value = String(current.speakerGain ?? 1);
-  document.querySelector("#api-base").value = current.apiBaseUrl || "";
-  document.querySelector("#api-key").value = current.apiKey || "";
-  document.querySelector("#stt-model").value = current.sttModel || "";
-  document.querySelector("#summary-model").value = current.summaryModel || "";
-  document.querySelector("#language").value = current.language || "";
   paintGains();
 }
 
@@ -351,11 +354,6 @@ function collectSettings() {
     shortcut: document.querySelector("#shortcut").value.trim(),
     micGain: Number(document.querySelector("#mic-gain").value),
     speakerGain: Number(document.querySelector("#speaker-gain").value),
-    apiBaseUrl: document.querySelector("#api-base").value.trim(),
-    apiKey: document.querySelector("#api-key").value,
-    sttModel: document.querySelector("#stt-model").value.trim(),
-    summaryModel: document.querySelector("#summary-model").value.trim(),
-    language: document.querySelector("#language").value.trim(),
   };
 }
 
@@ -592,7 +590,8 @@ async function startCapture() {
             await window.recorder.fail(local.writeError.message || "Could not write audio.");
             return;
           }
-          await window.recorder.end({ durationMs });
+          const saved = await window.recorder.end({ durationMs });
+          if (saved?.id) queueMp3(saved);
         })
         .catch(async (error) => {
           releaseMedia(local);
@@ -671,22 +670,8 @@ document.querySelector("#browse-dir").addEventListener("click", async () => {
     settingsStatus.textContent = errorMessage(error);
   }
 });
-document.querySelector("#open-console").addEventListener("click", () => {
-  window.recorder.openExternal("https://console.x.ai").catch((error) => {
-    settingsStatus.textContent = errorMessage(error);
-  });
-});
 document.querySelector("#mic-gain").addEventListener("input", paintGains);
 document.querySelector("#speaker-gain").addEventListener("input", paintGains);
-document.querySelector("#check-key").addEventListener("click", async () => {
-  settingsStatus.textContent = "Checking the key…";
-  try {
-    const result = await window.recorder.checkKey(collectSettings());
-    settingsStatus.textContent = result.message;
-  } catch (error) {
-    settingsStatus.textContent = errorMessage(error);
-  }
-});
 
 settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();

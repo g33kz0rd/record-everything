@@ -12,7 +12,6 @@ const {
   protocol,
   Notification,
   nativeImage,
-  clipboard,
   ipcMain,
 } = require("electron");
 const fs = require("fs");
@@ -27,7 +26,6 @@ const { loadSettings, saveSettings } = require("./settings-store");
 const { listRecordings, requireRecording, deleteRecording } = require("./library");
 const { createSession, writeChunk, finishSession, abortSession } = require("./session");
 const { checkKey } = require("./ai");
-const { GEMINI_URL, promptNeedsAudio, buildGeminiPrompt, geminiResultMessage } = require("./gemini");
 const {
   int16FromIpc,
   openMp3Session,
@@ -211,8 +209,9 @@ function resetIdle(message) {
 }
 
 function applyShortcut() {
-  globalShortcut.unregisterAll();
+  if (!app.isReady()) return shortcutWarning;
   try {
+    globalShortcut.unregisterAll();
     const registered = globalShortcut.register(settings.shortcut, () => toggle());
     shortcutWarning = registered ? "" : `Could not register ${settings.shortcut}. Use the Record button instead.`;
   } catch (error) {
@@ -463,7 +462,9 @@ async function runSmoke() {
         hasSettings: Boolean(document.querySelector("#settings-form")),
         hasDecoder: typeof window.forEachDecodedBuffer === "function",
         hasSpeech: typeof window.speechPcm?.createSpeechResampler === "function",
-        hasGemini: typeof window.recorder.openGemini === "function",
+        hasTranscribe: [...document.querySelectorAll("button")].some((button) => /^(Transcribe|Summarize)/.test(button.textContent || "")),
+        recordingsOverflow: getComputedStyle(document.querySelector("#recordings")).overflowY,
+        playerPosition: getComputedStyle(document.querySelector("#player-bar")).position,
         saveDir: settings.saveDir,
         listed: list.some((item) => item.filename === ${JSON.stringify(name)}),
         goodStatus: good.status,
@@ -479,7 +480,12 @@ async function runSmoke() {
   const problems = [];
   if (payload.title !== "Record Everything") problems.push(`title:${payload.title}`);
   if (!payload.hasToggle || !payload.hasList || !payload.hasSettings) problems.push("dom");
-  if (!payload.hasDecoder || !payload.hasSpeech || !payload.hasGemini) problems.push("gemini");
+  if (!payload.hasDecoder || !payload.hasSpeech) problems.push("decoder");
+  if (payload.hasTranscribe) problems.push("buttons");
+  if (payload.recordingsOverflow !== "auto" && payload.recordingsOverflow !== "scroll") {
+    problems.push(`scroll:${payload.recordingsOverflow}`);
+  }
+  if (payload.playerPosition === "fixed") problems.push("player");
   if (!payload.listed) problems.push("list");
   if (payload.goodStatus !== 200 || payload.goodBytes < 10) {
     problems.push(`protocol:${payload.goodStatus}:${payload.goodBytes}`);
@@ -631,17 +637,20 @@ function registerIpc() {
       cancelId: 1,
       title: "Delete recording",
       message: `Delete ${item.filename}?`,
-      detail: "This removes the audio, the MP3, and any saved transcript or summary.",
+      detail: "This removes the WebM, the MP3, and any saved transcript or summary.",
     });
     if (result.response !== 0) return { deleted: false };
-    if (jobs.has(item.id)) throw new Error("Wait until this recording is ready for Gemini before deleting it.");
+    if (jobs.has(item.id)) throw new Error("Wait until the MP3 is finished before deleting this recording.");
     deleteRecording(settings.saveDir, item.id);
     notifyLibrary();
     return { deleted: true, id: item.id };
   });
   ipcMain.handle("recordings:show", (_event, id) => {
     const item = requireRecording(settings.saveDir, id);
-    shell.showItemInFolder(resolveInside(settings.saveDir, item.filename));
+    const mp3 = mp3Fresh(item);
+    const target = mp3 ? recordingPaths(item).mp3Path : resolveInside(settings.saveDir, item.filename);
+    if (!target) throw new Error("That recording is no longer in the folder.");
+    shell.showItemInFolder(target);
     return true;
   });
   ipcMain.handle("recordings:mp3-begin", async (_event, id) => {
@@ -694,45 +703,6 @@ function registerIpc() {
     jobs.delete(id);
     return true;
   });
-  ipcMain.handle("recordings:gemini", (_event, id, kind) =>
-    withJob(id, async (item) => {
-      assertNotCurrentRecording(item.id);
-      const mode = kind === "summarize" ? "summarize" : kind === "transcribe" ? "transcribe" : "";
-      if (!mode) throw new Error("Unknown Gemini request.");
-      const needsAudio = promptNeedsAudio(mode, item.transcript);
-      if (needsAudio && !mp3Fresh(item)) throw new Error("Could not prepare an MP3 for Gemini.");
-      const prompt = buildGeminiPrompt({
-        kind: mode,
-        attachName: `${item.id}.mp3`,
-        transcript: needsAudio ? "" : item.transcript,
-        language: settings.language,
-      });
-      clipboard.writeText(prompt);
-      if (needsAudio) {
-        try {
-          shell.showItemInFolder(recordingPaths(item).mp3Path);
-        } catch {
-          // The prompt still names the MP3 if the folder cannot be shown.
-        }
-      }
-      const target = new URL(GEMINI_URL);
-      if (target.protocol !== "https:" || target.hostname !== "gemini.google.com") {
-        throw new Error("Gemini link is not valid.");
-      }
-      try {
-        await shell.openExternal(target.href);
-      } catch {
-        return {
-          prompt,
-          attached: needsAudio,
-          message: needsAudio
-            ? "Prompt copied. Gemini could not be opened. Attach the selected MP3, then paste the prompt."
-            : "Prompt copied. Gemini could not be opened. Paste the prompt.",
-        };
-      }
-      return { prompt, attached: needsAudio, message: geminiResultMessage(needsAudio) };
-    })
-  );
   ipcMain.handle("settings:get", () => ({ ...settings }));
   ipcMain.handle("settings:set", (_event, input) => {
     const requested = input?.saveDir ? path.resolve(String(input.saveDir)) : path.resolve(settings.saveDir);
@@ -819,7 +789,13 @@ app.on("before-quit", (event) => {
 });
 
 app.on("will-quit", () => {
-  globalShortcut.unregisterAll();
+  if (app.isReady()) {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // A second launch quits before the app is ready.
+    }
+  }
   stopBlocker();
 });
 
