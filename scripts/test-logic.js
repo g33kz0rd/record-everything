@@ -10,6 +10,18 @@ const { uniqueRecordingBase, stamp } = require("../src/main/session");
 const { deleteRecording } = require("../src/main/library");
 const { formatDuration, formatBytes, shortcutLabel } = require("../src/shared/format");
 const { SPEECH_RATE, MIN_SPEECH_SAMPLES, createSpeechResampler } = require("../src/renderer/speech-pcm");
+const crypto = require("crypto");
+const { Readable } = require("stream");
+const {
+  releaseFileName,
+  isAllowedReleaseUrl,
+  parseGitHubRelease,
+  shouldOffer,
+  downloadRelease,
+  buildApplyScript,
+  createAppUpdater,
+  LATEST_URL,
+} = require("../src/main/app-update");
 const { GEMINI_URL, buildGeminiPrompt, promptNeedsAudio, geminiResultMessage } = require("../src/main/gemini");
 const {
   int16FromIpc,
@@ -222,8 +234,210 @@ async function assertMp3() {
   assert.strictEqual(fs.existsSync(part), false);
 }
 
+const releaseSha = "ab".repeat(32);
+const olderSha = "cd".repeat(32);
+assert.strictEqual(releaseFileName("1.3.0"), "Record-Everything-1.3.0-win-x64.exe");
+assert.strictEqual(
+  isAllowedReleaseUrl(
+    "https://github.com/g33kz0rd/record-everything/releases/download/v1.3.0/Record-Everything-1.3.0-win-x64.exe"
+  ),
+  true
+);
+assert.strictEqual(isAllowedReleaseUrl("https://github.com/g33kz0rd/record-everything/archive/refs/heads/main.zip"), false);
+assert.strictEqual(
+  isAllowedReleaseUrl("http://github.com/g33kz0rd/record-everything/releases/download/v1.3.0/Record-Everything-1.3.0-win-x64.exe"),
+  false
+);
+assert.strictEqual(isAllowedReleaseUrl("https://evil.example/Record-Everything-1.3.0-win-x64.exe"), false);
+assert.strictEqual(isAllowedReleaseUrl("https://release-assets.githubusercontent.com/github-production-release-asset/file"), true);
+
+const githubRelease = {
+  tag_name: "v1.3.0",
+  body: "Writes the MP3 itself.\nSHA-256 is checked.",
+  published_at: "2026-12-16T03:00:00.000Z",
+  assets: [
+    {
+      name: "Record-Everything-1.3.0-win-x64.exe",
+      browser_download_url:
+        "https://github.com/g33kz0rd/record-everything/releases/download/v1.3.0/Record-Everything-1.3.0-win-x64.exe",
+      size: 120,
+      digest: `sha256:${releaseSha}`,
+    },
+  ],
+};
+const parsedRelease = parseGitHubRelease(githubRelease);
+assert.strictEqual(parsedRelease.version, "1.3.0");
+assert.strictEqual(parsedRelease.sha256, releaseSha);
+assert.strictEqual(parsedRelease.size, 120);
+assert.strictEqual(parsedRelease.notes, "Writes the MP3 itself. SHA-256 is checked.");
+assert.strictEqual(parseGitHubRelease("{"), null);
+assert.strictEqual(
+  parseGitHubRelease({
+    ...githubRelease,
+    assets: [{ ...githubRelease.assets[0], browser_download_url: "https://evil.example/app.exe" }],
+  }),
+  null
+);
+assert.strictEqual(parseGitHubRelease({ ...githubRelease, assets: [{ ...githubRelease.assets[0], digest: "" }] }), null);
+
+const localOld = { version: "1.2.0", sha256: olderSha, publishedAt: "2026-12-15T00:00:00.000Z" };
+assert.strictEqual(shouldOffer(parsedRelease, localOld, ""), true);
+assert.strictEqual(shouldOffer(parsedRelease, { ...localOld, sha256: releaseSha, version: "1.3.0" }, ""), false);
+assert.strictEqual(shouldOffer(parsedRelease, localOld, releaseSha), false);
+assert.strictEqual(shouldOffer(parsedRelease, { version: "1.4.0", sha256: olderSha, publishedAt: "" }, ""), false);
+assert.strictEqual(shouldOffer(parsedRelease, { version: "1.3.0", sha256: null, publishedAt: "" }, ""), false);
+assert.strictEqual(shouldOffer(parsedRelease, { version: "1.2.0", sha256: null, publishedAt: "" }, ""), true);
+assert.strictEqual(
+  shouldOffer(parsedRelease, { version: "1.3.0", sha256: olderSha, publishedAt: "2026-12-16T04:00:00.000Z" }, ""),
+  false
+);
+assert.strictEqual(
+  shouldOffer(parsedRelease, { version: "1.3.0", sha256: olderSha, publishedAt: "2026-12-16T02:00:00.000Z" }, ""),
+  true
+);
+
+const script = buildApplyScript({
+  pid: 42,
+  source: path.join(root, "next.exe"),
+  dest: path.join(root, "Record-Everything.exe"),
+});
+assert.ok(script.includes("$pidToWait = 42"));
+assert.ok(script.includes("Copy-Item -LiteralPath"));
+assert.throws(() => buildApplyScript({ pid: 0, source: path.join(root, "a.exe"), dest: path.join(root, "b.exe") }), /pid/);
+assert.throws(
+  () => buildApplyScript({ pid: 4, source: path.join(root, "a'.exe"), dest: path.join(root, "b.exe") }),
+  /not safe/
+);
+
+async function assertUpdateDownload() {
+  const bytes = Buffer.from("record-everything-update");
+  const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+  const dest = path.join(root, "downloaded.exe");
+  const asked = [];
+  await downloadRelease({
+    url: "https://github.com/g33kz0rd/record-everything/releases/download/v1.3.0/Record-Everything-1.3.0-win-x64.exe",
+    dest,
+    size: bytes.length,
+    sha256: sha,
+    request: async (url) => {
+      asked.push(url);
+      if (asked.length === 1) {
+        return {
+          statusCode: 302,
+          headers: { location: "https://release-assets.githubusercontent.com/asset?token=1" },
+          stream: Readable.from([]),
+        };
+      }
+      return {
+        statusCode: 200,
+        headers: { "content-length": String(bytes.length) },
+        stream: Readable.from([bytes]),
+      };
+    },
+  });
+  assert.strictEqual(fs.readFileSync(dest).toString(), bytes.toString());
+  await assert.rejects(
+    () =>
+      downloadRelease({
+        url: "https://github.com/g33kz0rd/record-everything/releases/download/v1.3.0/Record-Everything-1.3.0-win-x64.exe",
+        dest: path.join(root, "evil.exe"),
+        size: bytes.length,
+        sha256: sha,
+        request: async () => ({
+          statusCode: 302,
+          headers: { location: "https://evil.example/app.exe" },
+          stream: Readable.from([]),
+        }),
+      }),
+    /redirect/
+  );
+  assert.strictEqual(fs.existsSync(path.join(root, "evil.exe")), false);
+
+  const userData = path.join(root, "user-data");
+  fs.mkdirSync(userData);
+  const calls = { quit: 0, spawned: "" };
+  const updater = createAppUpdater({
+    platform: "win32",
+    packaged: true,
+    smoke: false,
+    version: () => "1.2.0",
+    portableFile: () => path.join(root, "Record-Everything.exe"),
+    userData: () => userData,
+    pid: 77,
+    tempDir: () => root,
+    phase: () => "idle",
+    fetchJson: async (url) => {
+      assert.strictEqual(url, LATEST_URL);
+      return {
+        ...githubRelease,
+        assets: [{ ...githubRelease.assets[0], size: bytes.length, digest: `sha256:${sha}` }],
+      };
+    },
+    hashFile: async () => olderSha,
+    request: async () => ({
+      statusCode: 200,
+      headers: { "content-length": String(bytes.length) },
+      stream: Readable.from([bytes]),
+    }),
+    spawnApply: async (scriptPath) => {
+      calls.spawned = fs.readFileSync(scriptPath, "utf8");
+    },
+    quit: () => {
+      calls.quit += 1;
+    },
+  });
+  const offer = await updater.check();
+  assert.strictEqual(offer.version, "1.3.0");
+  assert.strictEqual(offer.phase, "ready");
+  fs.writeFileSync(path.join(root, "Record-Everything.exe"), Buffer.from("old"));
+  const installed = await updater.install();
+  assert.strictEqual(installed.phase, "downloading");
+  assert.strictEqual(calls.quit, 1);
+  assert.ok(calls.spawned.includes("$pidToWait = 77"));
+  assert.ok(calls.spawned.includes("Record-Everything.exe"));
+  const busy = createAppUpdater({
+    platform: "win32",
+    packaged: true,
+    smoke: false,
+    version: () => "1.2.0",
+    portableFile: () => path.join(root, "Record-Everything.exe"),
+    userData: () => path.join(root, "busy-data"),
+    pid: 77,
+    tempDir: () => root,
+    phase: () => "recording",
+    fetchJson: async () => githubRelease,
+    hashFile: async () => null,
+    spawnApply: async () => {
+      throw new Error("should not spawn");
+    },
+    quit: () => {
+      throw new Error("should not quit");
+    },
+  });
+  await busy.check();
+  const blocked = await busy.install();
+  assert.strictEqual(blocked.phase, "error");
+  assert.strictEqual(blocked.error, "Stop the recording before updating.");
+  const linux = createAppUpdater({
+    platform: "linux",
+    packaged: true,
+    smoke: false,
+    version: () => "1.0.0",
+    portableFile: () => "",
+    userData: () => userData,
+    pid: 1,
+    tempDir: () => root,
+    phase: () => "idle",
+    fetchJson: async () => {
+      throw new Error("should not fetch");
+    },
+  });
+  assert.strictEqual(await linux.check(), null);
+}
+
 assertMedia()
   .then(() => assertMp3())
+  .then(() => assertUpdateDownload())
   .then(() => {
     fs.rmSync(root, { recursive: true, force: true });
     console.log("logic tests ok");

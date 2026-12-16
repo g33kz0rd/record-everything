@@ -54,6 +54,13 @@ const player = document.querySelector("#player");
 const settingsPanel = document.querySelector("#settings-panel");
 const settingsForm = document.querySelector("#settings-form");
 const settingsStatus = document.querySelector("#settings-status");
+const updateBar = document.querySelector("#update-bar");
+const updateTitle = document.querySelector("#update-title");
+const updateDetail = document.querySelector("#update-detail");
+const updateMeter = document.querySelector("#update-meter");
+const updateFill = document.querySelector("#update-fill");
+const updateInstall = document.querySelector("#update-install");
+const updateLater = document.querySelector("#update-later");
 const micFill = document.querySelector("#mic-fill");
 const speakerFill = document.querySelector("#speaker-fill");
 
@@ -72,6 +79,36 @@ const rowErrors = new Map();
 const mp3Queue = [];
 const mp3Attempted = new Set();
 let mp3Pump = null;
+
+function paintUpdate(update) {
+  if (!update) {
+    updateBar.hidden = true;
+    return;
+  }
+  updateBar.hidden = false;
+  const downloading = update.phase === "downloading";
+  updateMeter.hidden = !downloading;
+  updateInstall.disabled = downloading;
+  updateLater.disabled = downloading;
+  if (downloading) {
+    const percent = update.total ? Math.min(100, Math.round((update.received / update.total) * 100)) : 0;
+    updateTitle.textContent = "Downloading update";
+    updateDetail.textContent = `${percent}% downloaded`;
+    updateFill.style.width = `${percent}%`;
+    updateInstall.textContent = "Update";
+    return;
+  }
+  updateFill.style.width = "0%";
+  if (update.phase === "error") {
+    updateTitle.textContent = "Update didn't finish";
+    updateDetail.textContent = update.error || "Couldn't install the update.";
+    updateInstall.textContent = "Try again";
+    return;
+  }
+  updateTitle.textContent = "Update available";
+  updateDetail.textContent = `Version ${update.version} is ready. The app will close, replace this copy, and open again.`;
+  updateInstall.textContent = "Update";
+}
 
 function setMeter(kind, level) {
   const el = kind === "mic" ? micFill : speakerFill;
@@ -652,6 +689,14 @@ window.recorder.onLibrary(() => {
 });
 
 window.recorder.onOpenSettings(() => openSettings());
+window.recorder.onUpdate((update) => paintUpdate(update));
+
+updateInstall.addEventListener("click", () => {
+  window.recorder.installUpdate().then(paintUpdate).catch((error) => setStatus(errorMessage(error)));
+});
+updateLater.addEventListener("click", () => {
+  window.recorder.dismissUpdate().then(paintUpdate).catch((error) => setStatus(errorMessage(error)));
+});
 
 recordButton.addEventListener("click", () => {
   window.recorder.toggle().catch((error) => setStatus(errorMessage(error)));
@@ -708,6 +753,7 @@ setInterval(paintTimer, 200);
 async function init() {
   const version = await window.recorder.getVersion();
   document.querySelector("#app-version").textContent = `Record Everything ${version}`;
+  paintUpdate(await window.recorder.getUpdate());
   const state = await window.recorder.getState();
   phase = state.phase;
   startedAt = state.startedAt;

@@ -14,9 +14,11 @@ const {
   nativeImage,
   ipcMain,
 } = require("electron");
+const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { createAppUpdater } = require("./app-update");
 const { pathToFileURL } = require("url");
 const { formatDuration, shortcutLabel } = require("../shared/format");
 const { fileNameFromRecordingUrl, resolveInside } = require("./safe-path");
@@ -86,6 +88,27 @@ let shortcutWarning = "";
 const jobs = new Set();
 const mp3Sessions = new Map();
 let op = Promise.resolve();
+let updater = null;
+
+function spawnApply(scriptPath) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      { detached: true, stdio: "ignore", windowsHide: true }
+    );
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+function broadcastUpdate() {
+  if (!updater || !win || win.webContents.isDestroyed()) return;
+  win.webContents.send("app:update", updater.snapshot());
+}
 
 function abortPreparedMp3() {
   for (const session of mp3Sessions.values()) abortMp3Session(session);
@@ -240,6 +263,18 @@ function updateTray() {
     tray.setToolTip("Record Everything");
   }
   const label = active ? "Stop recording" : "Start recording";
+  const update = updater ? updater.snapshot() : null;
+  const updateItems = [];
+  if (update && update.phase === "downloading") {
+    updateItems.push({ label: "Downloading update…", enabled: false });
+  } else if (update) {
+    updateItems.push({
+      label: update.phase === "error" ? "Retry update" : `Update to ${update.version}`,
+      click: () => {
+        updater.install().catch((error) => console.error(error));
+      },
+    });
+  }
   const menu = Menu.buildFromTemplate([
     {
       label: `${label} (${shortcutLabel(settings.shortcut)})`,
@@ -260,6 +295,8 @@ function updateTray() {
       click: () => shell.openPath(settings.saveDir),
     },
     { type: "separator" },
+    ...updateItems,
+    ...(updateItems.length ? [{ type: "separator" }] : []),
     { label: "Quit", click: () => app.quit() },
   ]);
   tray.setContextMenu(menu);
@@ -363,6 +400,7 @@ function createWindow() {
   win.webContents.on("did-finish-load", () => {
     rendererReady = true;
     broadcast();
+    broadcastUpdate();
     if (pendingCommand) sendCommand(pendingCommand);
     if (smoke) {
       runSmoke().catch((error) => {
@@ -545,6 +583,9 @@ async function withJob(id, task) {
 
 function registerIpc() {
   ipcMain.handle("app:version", () => app.getVersion());
+  ipcMain.handle("app:update", () => (updater ? updater.snapshot() : null));
+  ipcMain.handle("app:update-install", () => (updater ? updater.install() : null));
+  ipcMain.handle("app:update-dismiss", () => (updater ? updater.dismiss() : null));
   ipcMain.handle("recording:state", () => statePayload());
   ipcMain.handle("recording:toggle", () => {
     toggle();
@@ -750,10 +791,37 @@ function registerIpc() {
 async function start() {
   settingsPath = path.join(app.getPath("userData"), "settings.json");
   settings = loadSettings(settingsPath, defaultSaveDir());
+  updater = createAppUpdater({
+    platform: process.platform,
+    packaged: app.isPackaged,
+    smoke,
+    version: () => app.getVersion(),
+    portableFile: () => process.env.PORTABLE_EXECUTABLE_FILE || "",
+    userData: () => app.getPath("userData"),
+    pid: process.pid,
+    tempDir: () => os.tmpdir(),
+    phase: () => phase,
+    show: () => showWindow(),
+    quit: () => {
+      allowQuit = true;
+      app.quit();
+    },
+    spawnApply,
+    log: (error) => console.error("update check failed:", error?.message || error),
+    onChange: (event) => {
+      broadcastUpdate();
+      updateTray();
+      if (event === "offer" && win && !win.isDestroyed() && !win.isVisible()) {
+        const snap = updater.snapshot();
+        if (snap) notify("Update available", `Version ${snap.version} is ready.`);
+      }
+    },
+  });
   installHandlers();
   registerIpc();
   createWindow();
   if (!smoke) createTray();
+  updater.check().catch((error) => console.error("update check failed:", error?.message || error));
   shortcutWarning = applyShortcut();
   setInterval(() => {
     if (phase === "recording") updateTray();

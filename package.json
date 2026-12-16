@@ -1,7 +1,7 @@
 {
   "name": "record-everything",
   "productName": "Record Everything",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Record microphone and speaker audio on Windows, and save an MP3 beside each recording.",
   "author": "Marco Paolantonio Pavan <g33kz0rd@gmail.com>",

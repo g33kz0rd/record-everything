@@ -8,6 +8,8 @@ The window can sit in the system tray. Closing it does not quit. Recording conti
 
 The current Windows build is attached to the [GitHub releases](https://github.com/g33kz0rd/record-everything/releases). Download `Record-Everything-<version>-win-x64.exe` and run it. There is no separate installer.
 
+When a newer release is published, the app offers to download it and replace this copy. Stop the recording first. The download comes from this repository's GitHub releases, and the app checks the file's SHA-256 before it replaces itself.
+
 Windows SmartScreen may say the publisher is unknown, because the executable is not code-signed. Choose More info, then Run anyway, if you trust this build.
 
 ## Recording
